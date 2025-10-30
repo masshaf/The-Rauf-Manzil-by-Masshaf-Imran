@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>The Rauf Palace - Five-Star Luxury Bookings</title>
+    <!-- Load Tailwind CSS via CDN --><script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Firebase Imports --><script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables must be used for configuration and authentication
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db, auth, userId = null;
+        let isAuthReady = false;
+
+        // Function to initialize Firebase
+        async function initializeFirebase() {
+            try {
+                // setLogLevel('Debug'); // Uncomment to see logs
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                
+                // Auth Listener and Sign-in
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                    } else {
+                        // Sign in anonymously if no token is available
+                        await signInAnonymously(auth);
+                        // The onAuthStateChanged will fire again with the anonymous user
+                        return;
+                    }
+                    
+                    // Use custom token if available, otherwise stay anonymous
+                    if (initialAuthToken) {
+                        await signInWithCustomToken(auth, initialAuthToken);
+                        userId = auth.currentUser.uid;
+                    }
+                    
+                    isAuthReady = true;
+                    console.log("Firebase initialized. User ID:", userId);
+
+                    // Once authenticated, start the app logic (room setup/fetch)
+                    setupRoomInventory();
+                });
+            } catch (error) {
+                console.error("Firebase initialization failed:", error);
+            }
+        }
+
+        // --- ROOM INVENTORY LOGIC (150 Rooms, 5 Floors) ---
+        
+        // Removed global HOTEL_INVENTORY_DOC_PATH definition to ensure userId is available when path is built
+
+        const TOTAL_ROOMS = 150;
+        const NUM_FLOORS = 5;
+        const ROOMS_PER_FLOOR = TOTAL_ROOMS / NUM_FLOORS; // 30
+
+        const roomTypes = [
+            { type: "Standard King", floorRange: [1, 2], basePrice: [350, 450], desc: "Cozy 30 sq.m room with elegant decor and city view." },
+            { type: "Deluxe Double", floorRange: [2, 3], basePrice: [500, 650], desc: "Spacious 45 sq.m room with two double beds and luxury amenities." },
+            { type: "Junior Suite", floorRange: [3, 4], basePrice: [700, 900], desc: "Expansive 60 sq.m suite with separate sitting area and balcony." },
+            { type: "Executive Suite", floorRange: [4, 5], basePrice: [1000, 1500], desc: "Premium 80 sq.m suite with butler service and panoramic views." },
+            { type: "Palace Penthouse", floorRange: [5, 5], basePrice: [2500, 3500], desc: "Unrivaled 120 sq.m two-bedroom penthouse with private terrace." }
+        ];
+
+        function generateRoomData() {
+            const rooms = [];
+            let roomCount = 0;
+
+            for (let floor = 1; floor <= NUM_FLOORS; floor++) {
+                for (let i = 1; i <= ROOMS_PER_FLOOR; i++) {
+                    roomCount++;
+                    const roomNumber = `${floor}${String(i).padStart(2, '0')}`;
+                    
+                    // Determine room type based on floor
+                    const eligibleTypes = roomTypes.filter(t => floor >= t.floorRange[0] && floor <= t.floorRange[1]);
+                    const selectedTypeInfo = eligibleTypes[Math.floor(Math.random() * eligibleTypes.length)];
+
+                    // Randomize price within base range
+                    const minPrice = selectedTypeInfo.basePrice[0];
+                    const maxPrice = selectedTypeInfo.basePrice[1];
+                    const price = Math.round((Math.random() * (maxPrice - minPrice) + minPrice) / 10) * 10;
+                    
+                    rooms.push({
+                        id: roomNumber,
+                        type: selectedTypeInfo.type,
+                        floor: floor,
+                        price: price,
+                        status: Math.random() < 0.9 ? 'Available' : 'Booked', // 10% are randomly booked
+                        description: selectedTypeInfo.desc,
+                    });
+                }
+            }
+            return rooms;
+        }
+
+        async function setupRoomInventory() {
+            if (!db || !userId) return;
+
+            // FIX: Construct the document reference locally here, ensuring userId is set.
+            const docRef = doc(db, `/artifacts/${appId}/users/${userId}/rauf_palace_inventory/hotel_rooms`);
+            const docSnap = await getDoc(docRef);
+
+            if (!docSnap.exists()) {
+                // If inventory doesn't exist, generate and save it
+                const rooms = generateRoomData();
+                await setDoc(docRef, { rooms: JSON.stringify(rooms), initializedAt: new Date().toISOString() });
+                console.log("Initial 150-room inventory created in Firestore.");
+                // Start listening immediately after creation
+                listenForInventoryChanges();
+            } else {
+                // If inventory exists, just start listening
+                console.log("Existing inventory found. Starting real-time listener.");
+                listenForInventoryChanges();
+            }
+        }
+
+        function listenForInventoryChanges() {
+             if (!db || !userId) return; // Safety check
+
+            // FIX: Construct the document reference locally here, ensuring userId is set.
+            const docRef = doc(db, `/artifacts/${appId}/users/${userId}/rauf_palace_inventory/hotel_rooms`);
+
+            onSnapshot(docRef, (docSnap) => {
+                if (docSnap.exists() && docSnap.data().rooms) {
+                    try {
+                        const rooms = JSON.parse(docSnap.data().rooms);
+                        window.roomInventory = rooms; // Make rooms globally accessible
+                        console.log(`Inventory updated: ${rooms.length} rooms loaded.`);
+                        
+                        // Rerender the rooms page if it's currently visible
+                        if (window.location.hash === '#rooms-suites') {
+                            renderRoomsPage(rooms);
+                        }
+                    } catch (e) {
+                        console.error("Error parsing room data from Firestore:", e);
+                    }
+                }
+                // Stop loading state once data is fetched/setup is complete
+                if(window.hideLoading) window.hideLoading(); 
+            }, (error) => {
+                console.error("Error listening to inventory:", error);
+                if(window.hideLoading) window.hideLoading(); 
+            });
+        }
+        
+        // Expose function for use in the main script block
+        window.initializeFirebase = initializeFirebase;
+    </script>
+
+    <!-- Configure Tailwind for custom colors and use the Inter font --><script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        // NEW Theme: Royal Crimson and Deep Gold (Classic Luxury)
+                        'primary': '#4a1414', // Deep Maroon/Crimson (Dark Text/Headers/Dark BG Sections)
+                        'secondary': '#a87737', // Deep Gold/Bronze (Main Accent Color - used for buttons/highlights)
+                        'light-bg': '#fdfcf8', // Creamy Off-White (Main Background - Warmer for Mughal)
+                        'accent': '#a87737', // Deep Gold/Bronze (Highlight)
+                        'light-text': '#fefefe', // Creamy Text on dark backgrounds
+                        'dark-text': '#4a1414', // Deep Crimson Text on light backgrounds
+                    },
+                    fontFamily: {
+                        // Using Inter for body text readabilty
+                        sans: ['Inter', 'sans-serif'], 
+                        // Using Georgia/Serif for a classic, luxurious feel on headers
+                        serif: ['Georgia', 'serif'],
+                    },
+                },
+            }
+        }
+    </script>
+    <style>
+        /* Custom styles for better aesthetics */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: theme('colors.light-bg');
+            color: theme('colors.dark-text'); /* Use dark-text for main body */
+            /* Mughal Pattern Background */
+            background-image: url('https://upload.wikimedia.org/wikipedia/commons/thumb/1/1e/Mughal_floral_pattern.svg/1000px-Mughal_floral_pattern.svg.png'); /* A subtle, ornate pattern */
+            background-repeat: repeat;
+            background-size: 250px; /* Adjust size as needed */
+            background-attachment: fixed;
+            background-blend-mode: multiply; /* Blends pattern with background color */
+            opacity: 0.85; /* Soften the pattern */
+        }
+        /* Make content areas opaque to stand out over pattern */
+        .page-section, header, footer {
+            background-color: theme('colors.light-bg'); /* Ensures sections are solid */
+            opacity: 1; /* Override body opacity for content */
+        }
+        /* Specific content areas that should be primary color background */
+        #special-offers, footer {
+            background-color: theme('colors.primary'); /* Override for dark sections */
+        }
+
+
+        /* Logo/Brand Text Styling */
+        .brand-logo {
+            font-family: theme('fontFamily.serif');
+            font-weight: 700; /* Bold */
+            letter-spacing: 0.15em; /* Subtle spacing for elegance */
+        }
+
+        /* Hero Section Text Styling for elegance */
+        #home h1 {
+            font-family: theme('fontFamily.serif'); /* Use the serif font for grandeur */
+            font-weight: 300; /* Light weight for a refined look */
+            font-size: 3.5rem; /* Larger for desktop */
+            line-height: 1.1;
+        }
+        @media (min-width: 640px) {
+            #home h1 {
+                font-size: 5rem;
+            }
+        }
+        /* CTA Button Styling (Antique Gold) */
+        .cta-button {
+            transition: all 0.3s ease;
+            /* Box shadow uses the new deep gold accent color */
+            box-shadow: 0 4px 15px 0 rgba(168, 119, 55, 0.6); 
+            background-color: theme('colors.accent');
+            color: theme('colors.primary'); /* Gold button, Crimson text */
+            font-weight: 700;
+        }
+        .cta-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 20px 0 rgba(168, 119, 55, 0.8); 
+            background-color: #c99351; /* Slightly lighter gold on hover */
+        }
+        
+        /* Card Styling for Rooms */
+        .room-card {
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+            background-color: white;
+            color: theme('colors.dark-text');
+            min-height: 250px;
+        }
+        .room-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 15px 35px rgba(0, 0, 0, 0.2);
+        }
+
+        /* Loading Spinner Animation */
+        .spinner {
+            border: 4px solid rgba(255, 255, 255, 0.3);
+            border-top: 4px solid theme('colors.accent');
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        /* Full-screen overlay for loading */
+        #loading-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(74, 20, 20, 0.95); /* primary (Deep Crimson) with opacity */
+            z-index: 100;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            transition: opacity 0.3s ease;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body class="min-h-screen antialiased" onload="initializeFirebase()">
+
+    <!-- Loading Overlay --><div id="loading-overlay" class="opacity-0 hidden">
+        <div class="spinner"></div>
+    </div>
+
+    <!-- Navigation Bar --><header class="sticky top-0 z-50 bg-light-bg/95 backdrop-blur-sm border-b border-gray-200">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex justify-between items-center">
+            <!-- Left Side: Logo/Brand - The Rauf Palace --><a href="#home" class="text-3xl brand-logo tracking-widest text-dark-text flex items-center space-x-2">
+                <!-- Crown SVG Icon representing a Palace, in Gold accent --><svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 24 24" fill="#a87737" stroke="#a87737" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="w-8 h-8 text-accent">
+                    <path d="m2 4 3 12h14l3-12-6 8-4-8-4 8-6-8z"/>
+                    <path d="M7 21h10"/>
+                </svg>
+                <span class="text-primary">
+                    The Rauf <span class="text-accent">P</span>alace
+                </span>
+            </a>
+
+            <!-- Desktop Navigation Links (Middle/Center) --><nav class="hidden md:flex space-x-8">
+                <a href="#home" class="nav-link text-sm font-medium hover:text-accent transition duration-150 text-dark-text">Home</a>
+                <a href="#rooms-suites" class="nav-link text-sm font-medium hover:text-accent transition duration-150 text-dark-text">Rooms & Suites</a>
+                <a href="#special-offers" class="nav-link text-sm font-medium hover:text-accent transition duration-150 text-dark-text">Special Offers</a>
+                <a href="#hotel-story" class="nav-link text-sm font-medium hover:text-accent transition duration-150 text-dark-text">Our Story</a>
+            </nav>
+
+            <!-- Right Side: Booking Button, TRP Acronym (Stacked on Desktop), and Mobile Menu Button -->
+            <!-- Changed layout for desktop to flex-col to stack button over acronym -->
+            <div class="flex items-center space-x-4 md:flex-col md:space-x-0 md:items-end">
+                
+                <!-- Booking button uses primary background (Deep Crimson) and Gold text -->
+                <a href="#home" class="hidden md:block text-sm font-medium bg-primary text-accent py-2 px-4 rounded-lg shadow-lg hover:opacity-90 transition duration-150">Book Now</a>
+                
+                <!-- TRP Acronym for desktop (now below the button, adjusted size) -->
+                <span class="hidden md:block text-xs font-bold brand-logo text-accent tracking-wider">TRP</span>
+
+                <!-- Mobile Menu Button (Hamburger) --><button id="mobile-menu-button" class="md:hidden p-2 rounded-lg text-primary hover:bg-gray-200 transition duration-150" aria-label="Toggle Menu">
+                    <svg id="menu-icon-open" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" />
+                    </svg>
+                    <svg id="menu-icon-close" class="h-6 w-6 hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- Mobile Menu (Hidden by default) --><div id="mobile-menu" class="hidden md:hidden absolute w-full bg-light-bg border-t border-gray-200 py-4 shadow-xl">
+            <div class="flex flex-col space-y-4 px-4">
+                <a href="#home" class="mobile-nav-link block text-base font-medium hover:text-accent transition duration-150 text-dark-text">Home</a>
+                <a href="#rooms-suites" class="mobile-nav-link block text-base font-medium hover:text-accent transition duration-150 text-dark-text">Rooms & Suites</a>
+                <a href="#special-offers" class="mobile-nav-link block text-base font-medium hover:text-accent transition duration-150 text-dark-text">Special Offers</a>
+                <a href="#hotel-story" class="mobile-nav-link block text-base font-medium hover:text-accent transition duration-150 text-dark-text">Our Story</a>
+                <!-- Mobile Book Now button uses accent background (Gold) --><a href="#home" class="block text-center text-base font-medium bg-accent text-primary py-2 rounded-lg shadow-lg hover:opacity-90 transition duration-150 mt-2">Book Now</a>
+            </div>
+        </div>
+    </header>
+
+    <main id="app-container" class="min-h-[80vh]">
+
+        <!-- 1. HOME PAGE (Luxury Hero and Booking Form) - Royal Crimson & Gold Theme --><section id="home" class="page-section py-20 md:py-32 text-center overflow-hidden bg-light-bg text-dark-text">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <!-- Headline uses the custom serif font for grandeur --><h1 class="font-light leading-tight tracking-tighter text-dark-text">
+                    Discover Unparalleled <span class="block text-primary font-medium">Palace Grandeur.</span>
+                </h1>
+                <p class="mt-6 text-xl text-gray-700 max-w-3xl mx-auto">
+                    A destination defined by history, impeccable service, and breathtaking architectural artistry. Your extraordinary journey begins here.
+                </p>
+
+                <!-- Booking Form - Uses the richer accent color and shadow --><div class="mt-16 bg-light-bg p-6 md:p-10 rounded-xl shadow-2xl border-2 border-accent/70 max-w-5xl mx-auto text-dark-text">
+                    <h3 class="text-2xl font-bold mb-6 text-primary">Secure Your Reservation</h3>
+                    <form id="booking-form" class="grid grid-cols-1 md:grid-cols-4 gap-4">
+                        <!-- Check-in Date --><div>
+                            <label for="check-in" class="block text-sm font-medium text-gray-700 text-left mb-1">Check-in</label>
+                            <input type="date" id="check-in" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-accent focus:border-accent" required>
+                        </div>
+                        <!-- Check-out Date --><div>
+                            <label for="check-out" class="block text-sm font-medium text-gray-700 text-left mb-1">Check-out</label>
+                            <input type="date" id="check-out" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-accent focus:border-accent" required>
+                        </div>
+                        <!-- Guests --><div>
+                            <label for="guests" class="block text-sm font-medium text-gray-700 text-left mb-1">Guests</label>
+                            <select id="guests" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-accent focus:border-accent appearance-none">
+                                <option>1 Guest</option>
+                                <option>2 Guests</option>
+                                <option>3 Guests</option>
+                                <option>4+ Guests</option>
+                            </select>
+                        </div>
+                        <!-- Submit Button --><div class="md:col-span-1 flex items-end">
+                            <button type="submit" class="cta-button w-full h-[48px] py-2 px-4 rounded-xl text-lg font-bold">
+                                Check Availability
+                            </button>
+                        </div>
+                    </form>
+                    <div id="booking-message" class="mt-4 text-green-600 font-semibold hidden"></div>
+                </div>
+                
+                <!-- Placeholder Image for Hotel Lobby - Border uses new accent --><div class="mt-20 w-full max-w-6xl mx-auto rounded-xl overflow-hidden shadow-2xl border-4 border-accent/50">
+                    <!-- Note: Placeholder text color is updated to Primary Crimson --><img src="https://placehold.co/1200x500/fdfcf8/4a1414?text=Grand+Foyer+of+The+Rauf+Palace" alt="View of the Rauf Palace Grand Entrance" class="w-full h-auto object-cover" onerror="this.onerror=null;this.src='https://placehold.co/1200x500/fdfcf8/4a1414?text=Grand+Foyer+of+The+Rauf+Palace';">
+                </div>
+            </div>
+        </section>
+
+        <!-- 2. ROOMS & SUITES PAGE (Dynamic Inventory) --><section id="rooms-suites" class="page-section hidden py-20 bg-light-bg">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <h2 class="text-4xl font-extrabold text-center mb-4 text-primary">Our Full Inventory</h2>
+                <p class="text-center text-xl text-gray-600 mb-10">We proudly offer 150 unique rooms across 5 magnificent stories.</p>
+                <div id="rooms-list" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    <!-- Dynamic room cards will be inserted here by JavaScript --><p class="col-span-full text-center text-gray-500 py-10" id="rooms-placeholder">Loading inventory from The Rauf Palace management system...</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- 3. SPECIAL OFFERS PAGE (Deep Crimson Background for Contrast) --><section id="special-offers" class="page-section hidden py-20 bg-primary text-light-text">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
+                <h2 class="text-4xl font-extrabold mb-4 text-light-text">Exclusive Packages</h2>
+                <p class="text-xl text-gray-300 mb-16 max-w-2xl mx-auto">Enhance your stay with our curated seasonal and signature experiences.</p>
+
+                <!-- Offer Card Grid --><div class="grid grid-cols-1 md:grid-cols-2 gap-8 max-w-4xl mx-auto">
+                    
+                    <!-- Offer 1: Spa & Wellness --><!-- Card uses a slightly darker shade of primary for depth, and Gold accent --><div class="bg-[#5a1a1a] p-8 rounded-xl shadow-2xl border border-accent/70 text-left">
+                        <h3 class="text-3xl font-bold mb-2 text-accent">Wellness Retreat</h3>
+                        <p class="text-gray-300 mb-4">Rejuvenate your mind and body during your visit.</p>
+                        <ul class="text-light-text space-y-2 mb-6">
+                            <li class="flex items-start"><span class="text-accent mr-2 mt-1">&bull;</span> Two-hour Couple's Massage</li>
+                            <li class="flex items-start"><span class="text-accent mr-2 mt-1">&bull;</span> Daily access to Thermal Suites</li>
+                            <li class="flex items-start"><span class="text-accent mr-2 mt-1">&bull;</span> $100 credit for private yoga sessions</li>
+                        </ul>
+                        <div class="text-2xl font-extrabold text-light-text">Starting from $300 (Package Add-on)</div>
+                        <a href="#home" class="mt-4 cta-button inline-block py-2 px-6 rounded-lg text-sm">Book This Offer</a>
+                    </div>
+                    
+                    <!-- Offer 2: Culinary Experience --><div class="bg-[#5a1a1a] p-8 rounded-xl shadow-2xl border border-accent/70 text-left">
+                        <h3 class="text-3xl font-bold mb-2 text-accent">Gourmet Indulgence</h3>
+                        <p class="text-gray-300 mb-4">A culinary journey through the hotel's award-winning restaurants.</p>
+                        <ul class="text-light-text space-y-2 mb-6">
+                            <li class="flex items-start"><span class="text-accent mr-2 mt-1">&bull;</span> Champagne Breakfast for two, daily</li>
+                            <li class="flex items-start"><span class="text-accent mr-2 mt-1">&bull;</span> Private, five-course tasting menu at our rooftop restaurant</li>
+                            <li class="flex items-start"><span class="text-accent mr-2 mt-1">&bull;</span> Late check-out (1:00 PM)</li>
+                        </ul>
+                        <div class="text-2xl font-extrabold text-light-text">Starting from $180 (Per Night)</div>
+                        <a href="#home" class="mt-4 cta-button inline-block py-2 px-6 rounded-lg text-sm">Book This Offer</a>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 4. OUR STORY PAGE --><section id="hotel-story" class="page-section hidden py-20 bg-light-bg">
+            <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-dark-text">
+                <h2 class="text-4xl font-extrabold text-center mb-12 text-primary border-b border-accent/50 pb-4">The Legacy of The Rauf Palace</h2>
+                
+                <div class="space-y-8 text-lg text-gray-700">
+                    <p>
+                        Established in 1925, **The Rauf Palace** stands as a timeless monument to classic hospitality and modern luxury. Situated on the historic waterfront, our hotel has welcomed dignitaries, artists, and travelers seeking an unforgettable escape for nearly a century. The Palace boasts **5 magnificent stories** and **150 uniquely appointed rooms and suites**, each offering a distinct experience.
+                    </p>
+                    <p>
+                        Our philosophy is centered on **anticipatory service**—discovering and meeting your needs before you even ask. From our Michelin-star chef to our dedicated concierge team, every member of The Rauf Palace staff is committed to curating a truly bespoke experience for you.
+                    </p>
+
+                    <div class="pt-8 grid md:grid-cols-2 gap-8">
+                        <div>
+                            <h3 class="text-2xl font-bold text-accent mb-3">Location & Views</h3>
+                            <p class="text-gray-600">
+                                Enjoy panoramic views of the entire cityscape and the tranquil harbor from every suite. We are conveniently located steps away from the city's finest cultural centers and designer boutiques.
+                            </p>
+                        </div>
+                        <div>
+                            <h3 class="text-2xl font-bold text-accent mb-3">Commitment to Excellence</h3>
+                            <p class="text-gray-600">
+                                We are proud recipients of the **Five-Star Diamond Award** for seven consecutive years, a testament to our unwavering standard of luxury and guest satisfaction.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- Footer --><footer class="bg-primary border-t border-accent/50 py-10">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center text-gray-400">
+            <!-- Updated footer branding to TRP --><p class="mb-4 text-accent brand-logo text-3xl">TRP</p>
+            <div class="flex justify-center space-x-6 text-sm mb-6">
+                <a href="#hotel-story" class="hover:text-accent transition duration-150">Our Story</a>
+                <a href="#" class="hover:text-accent transition duration-150">Contact Us</a>
+                <a href="#" class="hover:text-accent transition duration-150">Guest Reviews</a>
+            </div>
+            <p class="text-light-text">&copy; <span id="current-year"></span> The Rauf Palace. All rights reserved.</p>
+        </div>
+    </footer>
+
+    <!-- JavaScript for Routing, Mobile Menu, and Booking Form --><script>
+        // Global utility function to display loading state
+        window.showLoading = function() {
+            const loadingOverlay = document.getElementById('loading-overlay');
+            loadingOverlay.classList.remove('hidden');
+            setTimeout(() => loadingOverlay.style.opacity = '1', 10);
+        }
+
+        // Global utility function to hide loading state
+        window.hideLoading = function() {
+            const loadingOverlay = document.getElementById('loading-overlay');
+            loadingOverlay.style.opacity = '0';
+            setTimeout(() => loadingOverlay.classList.add('hidden'), 300);
+        }
+        
+        // --- Dynamic Room Rendering ---
+
+        function renderRoomsPage(rooms) {
+            const roomsList = document.getElementById('rooms-list');
+            roomsList.innerHTML = ''; 
+
+            if (!rooms || rooms.length === 0) {
+                 roomsList.innerHTML = '<p class="col-span-full text-center text-red-600 py-10">No rooms found in the inventory system.</p>';
+                 return;
+            }
+
+            // Sort rooms by floor then by ID for a logical display
+            rooms.sort((a, b) => {
+                if (a.floor !== b.floor) {
+                    return a.floor - b.floor;
+                }
+                return a.id.localeCompare(b.id);
+            });
+
+
+            rooms.forEach(room => {
+                const isAvailable = room.status === 'Available';
+                const statusColor = isAvailable ? 'text-green-600' : 'text-red-600';
+                const statusBg = isAvailable ? 'bg-green-100' : 'bg-red-100';
+                const buttonClass = isAvailable ? 'cta-button' : 'bg-gray-400 text-gray-800 cursor-not-allowed';
+                const buttonText = isAvailable ? 'Reserve Now' : 'Occupied';
+
+                const roomCard = document.createElement('div');
+                roomCard.className = `room-card p-6 rounded-xl shadow-lg border border-gray-200 ${!isAvailable ? 'opacity-80' : ''}`;
+                roomCard.innerHTML = `
+                    <div class="flex justify-between items-center mb-2">
+                        <h3 class="text-2xl font-bold text-dark-text">${room.type}</h3>
+                        <span class="text-xl font-extrabold text-accent">$${room.price}</span>
+                    </div>
+                    <p class="text-gray-600 text-sm mb-4">${room.description}</p>
+                    <div class="flex justify-between items-center text-sm mb-4">
+                        <span class="font-semibold text-gray-800">Room ${room.id} (Floor ${room.floor})</span>
+                        <span class="px-3 py-1 rounded-full text-xs font-medium ${statusColor} ${statusBg}">${room.status}</span>
+                    </div>
+                    <button class="w-full py-2 px-4 rounded-lg text-lg font-bold transition ${buttonClass}" ${!isAvailable ? 'disabled' : ''}>
+                        ${buttonText}
+                    </button>
+                `;
+                roomsList.appendChild(roomCard);
+            });
+        }
+
+        // --- Router Implementation ---
+
+        const pageIds = ['home', 'rooms-suites', 'special-offers', 'hotel-story'];
+        
+        // Function to show a specific page by ID
+        function showPage(pageId) {
+            window.showLoading();
+            
+            const allPages = document.querySelectorAll('.page-section');
+            const targetPage = document.getElementById(pageId);
+
+            setTimeout(() => {
+                allPages.forEach(page => {
+                    page.classList.add('hidden');
+                });
+                
+                if (targetPage) {
+                    targetPage.classList.remove('hidden');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+                    // SPECIAL CASE: Render rooms dynamically when rooms-suites page is loaded
+                    if (pageId === 'rooms-suites' && window.roomInventory) {
+                        renderRoomsPage(window.roomInventory);
+                    }
+                } else {
+                    document.getElementById('home').classList.remove('hidden');
+                    window.location.hash = '#home';
+                }
+
+                // If data hasn't loaded yet, the Firebase listener will call hideLoading later
+                if (window.roomInventory || pageId !== 'rooms-suites') {
+                    window.hideLoading();
+                }
+
+            }, 300); // 300ms delay for the simulated transition
+        }
+
+        // Handle routing based on the URL hash
+        function handleRoute() {
+            let hash = window.location.hash.substring(1); 
+            if (hash === '') {
+                hash = 'home';
+            }
+            
+            if (pageIds.includes(hash)) {
+                showPage(hash);
+            } else if (hash !== 'home') {
+                 window.location.hash = '#home';
+            }
+        }
+
+        // --- Booking Form Handling (Client-side simulation) ---
+        document.getElementById('booking-form').addEventListener('submit', function(e) {
+            e.preventDefault();
+            const checkIn = document.getElementById('check-in').value;
+            const checkOut = document.getElementById('check-out').value;
+            const guests = document.getElementById('guests').value;
+            const messageDiv = document.getElementById('booking-message');
+
+            if (!checkIn || !checkOut) {
+                 messageDiv.textContent = 'Please select both check-in and check-out dates.';
+                 messageDiv.classList.remove('text-green-600', 'hidden');
+                 messageDiv.classList.add('text-red-600');
+                 return;
+            }
+
+            if (new Date(checkIn) >= new Date(checkOut)) {
+                messageDiv.textContent = 'Check-out date must be after check-in date.';
+                messageDiv.classList.remove('text-green-600', 'hidden');
+                messageDiv.classList.add('text-red-600');
+                return;
+            }
+
+            // Simulate availability check against the 150 rooms
+            const availableRooms = window.roomInventory ? window.roomInventory.filter(r => r.status === 'Available').length : 'some';
+
+            messageDiv.textContent = `Processing... We found ${availableRooms} available rooms for your dates. Redirecting to options.`;
+            messageDiv.classList.remove('text-red-600', 'hidden');
+            messageDiv.classList.add('text-green-600');
+            
+            // Redirect to the Rooms page after a delay
+            setTimeout(() => {
+                 window.location.hash = '#rooms-suites';
+                 messageDiv.classList.add('hidden'); // Hide message after redirect
+            }, 1000); 
+        });
+
+
+        // --- Mobile Menu Functionality and Initial Setup ---
+
+        const menuButton = document.getElementById('mobile-menu-button');
+        const mobileMenu = document.getElementById('mobile-menu');
+        const menuIconOpen = document.getElementById('menu-icon-open');
+        const menuIconClose = document.getElementById('menu-icon-close');
+
+        function toggleMobileMenu() {
+            const isOpen = mobileMenu.classList.contains('hidden');
+
+            if (isOpen) {
+                mobileMenu.classList.remove('hidden');
+                menuIconOpen.classList.add('hidden');
+                menuIconClose.classList.remove('hidden');
+            } else {
+                mobileMenu.classList.add('hidden');
+                menuIconOpen.classList.remove('hidden');
+                menuIconClose.classList.add('hidden');
+            }
+        }
+
+        menuButton.addEventListener('click', toggleMobileMenu);
+
+        document.querySelectorAll('.mobile-nav-link').forEach(link => {
+            link.addEventListener('click', () => {
+                if (!mobileMenu.classList.contains('hidden')) {
+                    toggleMobileMenu();
+                }
+            });
+        });
+
+        // Set the current year in the footer
+        document.getElementById('current-year').textContent = new Date().getFullYear();
+
+        window.addEventListener('resize', () => {
+            if (window.innerWidth >= 768 && !mobileMenu.classList.contains('hidden')) {
+                toggleMobileMenu();
+            }
+        });
+
+        // Initialize router and set default hash
+        window.addEventListener('load', handleRoute);
+        window.addEventListener('hashchange', handleRoute);
+        if (window.location.hash === '') {
+            window
